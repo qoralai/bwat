@@ -70,6 +70,27 @@ answer() {
   [ "$(docker compose exec -T backend printenv BWAT_JEV)" = off ]
 }
 
+@test "with BWAT_USAGE_COUNT blank in bwat.answers, setup asks about the usage count, and n turns it off for the backend (QOR-5186)" {
+  # helpers.bash turns the count off for every test; this one asks the installer. Jev is
+  # answered so the one n reaches the usage question; the previous test left it blank.
+  answer BWAT_JEV off
+  answer BWAT_USAGE_COUNT ''
+  run env -u BWAT_USAGE_COUNT bash -c "printf '%s\n' n | ./bwat setup"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Send Qoral a daily anonymous usage count'* ]]
+  grep -qx 'BWAT_USAGE_COUNT=off' .env
+  [ "$(docker compose exec -T backend printenv BWAT_USAGE_COUNT)" = off ]
+
+  # --no-start: a test stack never sends a real count.
+  answer BWAT_USAGE_COUNT on
+  run env -u BWAT_USAGE_COUNT ./bwat setup --no-start < /dev/null
+  [ "$status" -eq 0 ]
+  if [[ "$output" == *'Send Qoral a daily anonymous usage count'* ]]; then echo 'asked about the usage count with an answer given' >&2; return 1; fi
+  grep -qx 'BWAT_USAGE_COUNT=on' .env
+  # The next test asks about Jev again.
+  answer BWAT_JEV ''
+}
+
 @test "Enter keeps Jev off, and BWAT_JEV=on in bwat.answers turns it back on without asking" {
   run bash -c "printf '\n' | ./bwat setup --no-start"
   [ "$status" -eq 0 ]

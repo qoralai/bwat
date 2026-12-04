@@ -53,6 +53,7 @@ const DRAFT_PLACES: Record<string, Place> = {
   transcript_retention_days: 'data',
   cards_keep_open_forever: 'data',
   cards_close_after_days: 'data',
+  usage_count_enabled: 'data',
 };
 const DRAFT_KEYS = Object.keys(DRAFT_PLACES);
 /** The places these keys are shown in, by name, in page order: "Meeting bot and Cards". */
@@ -276,6 +277,10 @@ const Heading = ({ page }: { page: Place }) => <h3>{PLACES.find((p) => p.id === 
 const FASTER = 'Faster cards';
 const FASTER_NOTE = 'Writes a card as soon as something worth one is said, using your OpenRouter key, and only while OpenRouter lists it as zero data retention.';
 
+/** What the daily usage count sends, said where it is switched. */
+const USAGE_NOTE =
+  'Once a day, tells the bwat team this install is running: a random install id, the bwat version and tier, and ranges of members and meetings. No names, emails, meetings or transcripts.';
+
 /** A member's view: what is set, said in sentences. */
 function Sentences({ read, page, setPage }: { read: SettingsRead; page: Place; setPage: (p: Place) => void }) {
   const at = (key: string) => settingAt(read, key);
@@ -308,12 +313,17 @@ function Sentences({ read, page, setPage }: { read: SettingsRead; page: Place; s
       </>
     );
   } else {
-    lines = at('transcript_keep_forever') ? (
-      <p>Transcripts are kept forever. Cards stay.</p>
-    ) : (
-      <p>
-        Transcripts are deleted after <b>{String(at('transcript_retention_days'))} days</b>. Cards stay.
-      </p>
+    lines = (
+      <>
+        {at('transcript_keep_forever') ? (
+          <p>Transcripts are kept forever. Cards stay.</p>
+        ) : (
+          <p>
+            Transcripts are deleted after <b>{String(at('transcript_retention_days'))} days</b>. Cards stay.
+          </p>
+        )}
+        <p>{at('usage_count_enabled') ? 'A daily anonymous usage count goes to the bwat team.' : 'No usage count is sent.'}</p>
+      </>
     );
   }
   return (
@@ -499,6 +509,7 @@ function Editor({ read, reload, page, setPage }: { read: SettingsRead; reload: (
           {foreverOrDays('keep-cards', 'Keep untouched cards open', 'cards_keep_open_forever', 'cards_close_after_days', 'Close after', 'Days before a card closes')}
         </div>
         <p className="muted">A card nobody acts on for that long closes as no response. Over its last 5 days it says when, with a Keep button.</p>
+        <div className="block">{field('usage_count_enabled', <small className="muted">{USAGE_NOTE}</small>)}</div>
       </>
     );
   } else {

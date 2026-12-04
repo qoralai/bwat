@@ -178,6 +178,18 @@ export const SETTINGS: readonly SettingDef[] = [
     servedTo: ['cards'],
   },
   {
+    // QOR-5186: the daily usage count (src/usage.ts): this install's random id, version, tier
+    // and ranges of members and recent meetings, to Qoral's Google Analytics. On only when the
+    // installer wrote BWAT_USAGE_COUNT=on (its default unless the person says no), so a dev or
+    // test stack that never ran setup is not counted. A stored value still wins.
+    key: 'usage_count_enabled',
+    section: 'retention',
+    label: 'Send a daily anonymous usage count',
+    kind: { type: 'boolean' },
+    codeDefault: process.env.BWAT_USAGE_COUNT === 'on',
+    servedTo: [],
+  },
+  {
     // QOR-4769: Jev, the card service's cheap check whether new transcript lines are worth a
     // writer pass. On by default; the installer's "no" writes BWAT_JEV=off, which turns
     // the default off (a stored value still wins).

@@ -161,6 +161,10 @@ export function fakeServer({
   sendGate = Promise.resolve(),
   // More answers, by "METHOD /path": a plugin's own routes, as its tests need them.
   extra = {} as Record<string, (url: URL, body: unknown) => [number, unknown] | Promise<[number, unknown]>>,
+  // More open cards on the card service's open list (GET /v1/cards), after the rest: a document's, say.
+  openMore = [] as Record<string, unknown>[],
+  // Each document's shared drag order, as GET /v1/orders lists them beside the meetings'.
+  documentOrders = {} as Record<string, { order: string[]; version: number }>,
   // How long the card service's counts are reused, as COUNTS_TTL_S makes them (0: counted on every read).
   countsTtl = 0,
   // Ended meetings in the weeks before this one, one a week, each with one card: what "All weeks" reads.
@@ -240,6 +244,7 @@ export function fakeServer({
       revision: 2, evidence: [{ epoch: 0, seq: 5, speaker: 'Ada Lovelace', speaker_member_id: ADA, quote: 'I will finish the migration' }], meeting: kickoff },
     // Open, but a question, not a to-do: the list holds every kind.
     { ...question, owner_member_id: ADA, meeting: { id: OLDER_MEETING, title: 'Planning', starts_at: olderStart } },
+    ...openMore,
   ];
   // A dismissal or an act clears that side; the hint goes once neither is left.
   const clearHint = (kind: 'duplicate' | 'related') => {
@@ -380,7 +385,7 @@ export function fakeServer({
     },
     'GET /v1/editing': () => [200, { editing: {} }],
     'POST /v1/editing': () => [204, null],
-    'GET /v1/orders': () => [200, handOrdered ? { meetings: { [MEETING]: { order: [CARD_OWNED, CARD], version: 2 } }, mine: { order: [CARD_OWNED], version: 1 } } : { meetings: {}, mine: null }],
+    'GET /v1/orders': () => [200, { ...(handOrdered ? { meetings: { [MEETING]: { order: [CARD_OWNED, CARD], version: 2 } }, mine: { order: [CARD_OWNED], version: 1 } } : { meetings: {}, mine: null }), documents: documentOrders }],
     'PUT /v1/orders': () => orderStaleOnce
       ? (orderStaleOnce = false, [409, { error: 'stale_order', order: [CARD_OWNED, CARD], version: 4 }])
       : orderFailsOnce ? (orderFailsOnce = false, [500, { error: 'internal' }])

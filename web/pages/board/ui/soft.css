@@ -172,9 +172,12 @@
 :root[data-theme] .filter-config-plugins{color:var(--sf-accent)}
 :root[data-theme] .meeting-nav .filter-head a.filter-page{color:var(--sf-muted);font-weight:500}
 :root[data-theme] .meeting-nav .filter-head a.filter-page:hover{color:var(--sf-accent)}
+:root[data-theme] .filter-kind{display:flex;margin:0 0 16px}
+:root[data-theme] .filter-kind[hidden]{display:none}
+:root[data-theme] .filter-kind button{padding:3px 6px}
 :root[data-theme] .filter-group .filter-more{color:var(--sf-accent)}
 :root[data-theme] .fi-mark{background:var(--sf-fill);color:var(--sf-ink-3)}
-:root[data-theme] .filter-meetings .fi-mark{background:var(--sf-ink-3)}
+:root[data-theme] :is(.filter-meetings,.filter-group[data-group=imports]) .fi-mark{background:var(--sf-ink-3)}
 :root[data-theme] .filter-group[data-group=people] .fi-mark{background:var(--sf-accent-soft);color:var(--sf-card)}
 :root[data-theme] .filter-group a[data-filter] b{color:var(--sf-muted)}
 :root[data-theme] .filter-group a[data-filter] small{color:var(--sf-muted);font-weight:400}

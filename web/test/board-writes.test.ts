@@ -26,6 +26,8 @@ const NEVER: Record<string, string> = {
   'POST ^/v1/editing$': 'a heartbeat every 8 s while a card is open; it changes no card',
   'PUT ^/v1/orders$': 'a drag order, read on its own (/order); it changes no card',
   'POST ^/v1/cards/([^/]+)/move-back$': 'the board has no Move back button yet; the one that adds it marks both weeks',
+  'POST ^/v1/cards$': "a person's card with no meeting (a plugin adds it to their Carnet): it is on no meeting's week",
+  'POST ^/v1/documents$': "a document's import, which a plugin makes (bwat_docs_import), never the board: its cards reach their week as the document's listing counts them",
 };
 
 it('marks the week of every card write a person makes, or says why it need not', () => {

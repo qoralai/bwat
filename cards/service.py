@@ -129,6 +129,9 @@ def main(env=os.environ):
         (every, (10, writer._reconcile_jobs, stop)),
         # Jev's duplicate hints (QOR-4770), on their own thread: a batch can take seconds.
         (every, (2, writer._hint_checks, stop)),
+        # Imported documents (writer.documents), a window at a time, on their own thread: a
+        # large document is many model calls, and must not hold up a live meeting.
+        (every, (2, writer._documents, stop)),
         # Live cards nobody acted on for 10 days close as no response (D194), and ended
         # meetings' drafts go live once their clean-up is over: one UPDATE each.
         (every, (30, writer._lifecycle, stop)),

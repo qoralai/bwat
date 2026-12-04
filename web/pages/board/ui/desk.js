@@ -44,7 +44,7 @@ addHook('afterRender','desk',function(options={}){const s=state();const chips=$(
  $('#results-title').textContent='Meeting cards';$('#result-count').textContent='';
  if(!LIVE.api.zoom)paintShowing(s);
  // B2: a search or a person filter that leaves every column empty says so once, naming why.
- const emptied=!LIVE.api.zoom&&cols.length&&(s.q||s.scope!=='team'||s.person)&&cols.every(k=>!deskGroups[k].length);
+ const emptied=!LIVE.api.zoom&&cols.length&&(s.q||s.scope!=='team'||s.kind||s.person)&&cols.every(k=>!deskGroups[k].length);
  cardListEl().className='desk-columns';cardListEl().innerHTML=emptied?filteredEmptyHTML(s):cols.length?cols.map(k=>{const rows=deskGroups[k];return `<section class="desk-column" aria-labelledby="heading-${k}"><header${LIVE.api.zoom?' class="sr-only"':''}><h2 id="heading-${k}">${deskNames[k]}</h2></header>${noteHTML('col:'+k)}${rows.map(c=>cardHTML(c,s)).join('')||emptyColumnHTML(k,s)}</section>`}).join(''):'<div class="empty"><h2>No columns selected.</h2><p>Choose a type above to bring its cards back. No records were removed.</p></div>';
  cardListEl().querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openCard(b.dataset.open));
  // A card's meeting name: a plain click does what picking that meeting in the list does; a modified or
@@ -81,12 +81,12 @@ function viewName(s){const ids=meetingIds(s);
   return s.when?(s.when==='today'?'Today':'This week'):openView(s)?'Open to-dos':ids.length>1?ids.length+' meetings':'';}
 // Each filter's name, and what clears it alone. One meeting is the title's alone: no chip repeats it.
 function deskFilters(s){return [[viewName(s),{source:'all',when:null,days:null,narrow:null}],[s.scope==='mine'?'Mine':s.scope==='unassigned'?'Unassigned':'',{scope:'team'}],
-  [s.person,{person:null}],[s.q?'“'+s.q+'”':'',{q:null}]].filter(([name])=>name);}
-const CLEAR_FILTERS={source:'all',when:null,scope:'team',type:'all',person:null,q:null,card:null};
+  [s.kind==='imports'?'Imports':s.kind?'Meetings':'',{kind:null}],[s.person,{person:null}],[s.q?'“'+s.q+'”':'',{q:null}]].filter(([name])=>name);}
+const CLEAR_FILTERS={source:'all',when:null,scope:'team',type:'all',kind:null,person:null,q:null,card:null};
 // One line under the title while Mine, Unassigned, a person or a search narrows it: a chip per
 // filter, a view of several meetings among them, then Clear filters. The meeting or view alone is
 // the title's, so it gets no line. A chip's × clears that filter alone.
-function paintShowing(s){const line=$('#showing'),f=deskFilters(s),on=s.scope!=='team'||!!s.person||!!s.q;line.hidden=!on;
+function paintShowing(s){const line=$('#showing'),f=deskFilters(s),on=s.scope!=='team'||!!s.kind||!!s.person||!!s.q;line.hidden=!on;
   line.innerHTML=on?'Showing: '+f.map(([x],i)=>`<span class="showing-chip"><span class="showing-text">${esc(x)}</span><button type="button" class="showing-x" data-chip="${i}" aria-label="Remove filter: ${esc(x)}"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6"/></svg></button></span>`).join('')+'<button type="button" class="text-button showing-clear">Clear filters</button>':'';
   line.querySelector('.showing-clear')?.addEventListener('click',()=>navigate(CLEAR_FILTERS,{focus:'page-title'}));
   line.querySelectorAll('.showing-x').forEach(b=>b.addEventListener('click',()=>navigate(f[+b.dataset.chip][1],{focus:'page-title'})));}
@@ -97,10 +97,11 @@ function filteredEmptyHTML(s){const ids=meetingIds(s),one=ids.length===1,within=
     :s.scope==='mine'&&!viewer?['Sign in to see your to-dos.',[['team','See everyone’s cards']]]
     :s.scope==='mine'?[`No to-dos of yours${within}.`,[['team','See everyone’s cards']]]
     :s.scope==='unassigned'?[`No unassigned to-dos${within}.`,[['team','See everyone’s cards']]]
+    :s.kind&&!s.person?[s.kind==='imports'?'No imported cards here.':'No meeting cards here.',[...(LIVE.requestedWeek()===LIVE.ALL_WEEKS||s.when||openView(s)?[]:[['weeks','Show all weeks']]),['kind','Show meetings and imports']]]
     :[`No cards for ${s.person}${within}.`,[['clear','Clear filters']]];
   return `<div class="empty"><h2>${esc(h)}</h2>${buttons.map(([k,label])=>`<button type="button" data-empty="${k}">${label}</button>`).join(' ')}</div>`;}
 addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('#card-list [data-empty]');if(!b)return;
-  navigate({all:{source:'all',when:null},search:{q:null},team:{scope:'team',type:'all'},clear:CLEAR_FILTERS}[b.dataset.empty],{focus:'page-title'});});
+  navigate({all:{source:'all',when:null},search:{q:null},team:{scope:'team',type:'all'},kind:{kind:null},weeks:{week:LIVE.ALL_WEEKS},clear:CLEAR_FILTERS}[b.dataset.empty],{focus:'page-title'});});
 // Each card type's mark, just left of the card's number (10/6): a glyph on a
 // small rounded tint of its colour, a check for a to-do, ? and !, and a seal for a
 // decision. Colours come from soft.css's --sf-type-* tokens, so one mark serves both
@@ -164,7 +165,8 @@ if(snapshot)render();
 // Text only through textContent; links only https.
 function meetingIds(s){return s.source==='all'||s.source==='none'||openView(s)?[]:s.source.split(',').filter(Boolean);}
 function paintMeetingHeading(s){const title=$('#page-title'),ids=meetingIds(s),m=sources[oneMeetingSource(s)];
-  title.textContent='';$('#meeting-more').hidden=!m;
+  // An imported document has no transcript and no meeting for a plugin's links: no ⋯.
+  title.textContent='';$('#meeting-more').hidden=!m||!!m.document;
   // A time window is named by its window, however many meetings it holds.
   if(s.when){title.textContent=s.when==='today'?'Today':'This week';return;}
   if(openView(s)){title.textContent='Open to-dos';return;}

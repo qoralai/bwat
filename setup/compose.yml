@@ -15,6 +15,9 @@ services:
       BWAT_BOT_NAME: ${BWAT_BOT_NAME:-bwat}
       # Jev, asked by setup: off turns it off until the admin panel's Faster cards turns it on (QOR-4769).
       BWAT_JEV: ${BWAT_JEV:-}
+      # The daily usage count, asked by setup: off turns it off until the admin panel turns it on (QOR-5186).
+      BWAT_USAGE_COUNT: ${BWAT_USAGE_COUNT:-}
+      BWAT_VERSION: ${BWAT_VERSION:-}
     restart: unless-stopped
 
   cards:

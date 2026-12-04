@@ -239,6 +239,20 @@ describe('a member reads sentences, not greyed-out fields', () => {
     expect(screen.getByText('Transcripts are kept forever. Cards stay.')).toBeTruthy();
   });
 
+  it('says whether the daily usage count is sent (QOR-5186)', async () => {
+    show('member');
+    await screen.findByRole('button', { name: 'Retention' });
+    place('Retention');
+    // Off by default: only an installer that wrote BWAT_USAGE_COUNT=on turns it on.
+    expect(screen.getByText('No usage count is sent.')).toBeTruthy();
+    cleanup();
+    stored.usage_count_enabled = entry(true, false, 1);
+    show('member');
+    await screen.findByRole('button', { name: 'Retention' });
+    place('Retention');
+    expect(screen.getByText('A daily anonymous usage count goes to the bwat team.')).toBeTruthy();
+  });
+
   it('says the bot posts nothing on joining while the agenda is off', async () => {
     stored.chat_agenda_enabled = entry(false, true, 1);
     show('member');

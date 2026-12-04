@@ -1,5 +1,17 @@
 # bwat
 
+<p align="center">
+  <a href="https://getqoral.com/bwat/?utm_source=github&utm_medium=readme">Website</a> ·
+  <a href="https://getqoral.com/bwat/docs/install-with-claude/?utm_source=github&utm_medium=readme">Install with Claude Code</a> ·
+  <a href="https://github.com/qoralai/bwat-plugin">Claude Code plugin</a> ·
+  <a href="https://getqoral.com/bwat/blog/?utm_source=github&utm_medium=readme">Blog</a>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="Licence: Elastic License 2.0" src="https://img.shields.io/badge/licence-Elastic%202.0-555"></a>
+  <a href="https://github.com/qoralai/bwat-plugin"><img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude%20Code-plugin-d97757"></a>
+</p>
+
 bwat listens in your Zoom meeting and turns each thing someone commits to into a card, with the sentence they said it in. Send a card to your own Claude Code session with one button, or file it in Jira once an admin turns Jira on.
 
 ![The bwat board after a standup: to-dos, a question, a risk and a decision, with one card open on the sentence it came from](docs/assets/board.png)
@@ -42,6 +54,13 @@ Jev, on unless you turn it off, makes cards appear within seconds: it sends rece
 | `setup/` | The `./bwat` installer |
 
 The Claude Code plugin lives in [bwat-plugin](https://github.com/qoralai/bwat-plugin). To run the stack for development, see [backend/README.md](backend/README.md#local-stack-docker).
+
+## Get help
+
+- [GitHub Issues](https://github.com/qoralai/bwat/issues): report a bug or ask a question.
+- More on the [website](https://getqoral.com/bwat/?utm_source=github&utm_medium=readme) and the [blog](https://getqoral.com/bwat/blog/?utm_source=github&utm_medium=readme).
+
+If bwat saves you writing a recap, give the repository a star.
 
 ## License
 

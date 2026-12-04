@@ -12,10 +12,13 @@
  *                      (inside Zoom, a board token; or "link your account" once;
  *                      with a plugin's sign-in, that plugin's bearer, with embedded: true)
  *   board_feed.json    GET /v1/meetings and GET /v1/members; GET /v1/cards/counts, each meeting's
- *                      cards counted (a week sums them); the current meeting's newest transcript lines
- *   board_week_*.json  GET /v1/occurrences/{meeting id}/cards per meeting that week
- *   /open-todos        GET /v1/cards?status=open, every page: every meeting's open cards
- *                      (?mine=1: owner=me, the viewer's by member, never by name)
+ *                      cards counted (a week sums them); the current meeting's newest transcript lines;
+ *                      GET /v1/documents: each imported document is a source as a meeting is, in the
+ *                      week it was imported, its cards counted from that listing
+ *   board_week_*.json  GET /v1/occurrences/{meeting id}/cards per meeting that week, and
+ *                      GET /v1/documents/{id}/cards per document imported that week
+ *   /open-todos        GET /v1/cards?status=open, every page: every meeting's open cards, and every
+ *                      document's live ones (?mine=1: owner=me, the viewer's by member, never by name)
  *   /assign            PUT  /v1/cards/{id}/owner
  *   /archive           POST /v1/cards/{id}/archive, with Done or Won't do
  *   /unarchive         POST /v1/cards/{id}/unarchive (Undo)
@@ -311,6 +314,8 @@
   };
   let members = [];                     // GET /v1/members
   let meetings = [];                    // GET /v1/meetings, newest first
+  let documents = [];                   // GET /v1/documents, newest first, as last read
+  const documentOf = (id) => documents.find((d) => d.id === id) || null;
   const cardMeeting = {};               // card id -> meeting id, as week files are read
   const sessionLabels = {};             // session id -> its label, as /sessions is read
   const labels = {};                    // card id -> the label the board shows (display_id)
@@ -465,7 +470,7 @@
   // Each meeting's cards on the board, as the week files show them: archiving is
   // how a card is dismissed, so it leaves the board for everyone.
   async function readCards(mt, signal) {
-    const r = await api('GET', '/v1/occurrences/' + encodeURIComponent(mt.id) + '/cards', undefined, signal);
+    const r = await api('GET', (documentOf(mt.id) ? '/v1/documents/' : '/v1/occurrences/') + encodeURIComponent(mt.id) + '/cards', undefined, signal);
     if (!r.ok) throw httpError('cards: ', r.status);
     cardsOf[mt.id] = r.data.filter((c) => !c.archived);
     return cardsOf[mt.id];
@@ -494,6 +499,8 @@
   async function feed(signal) {
     // Asked at once, as it needs neither the members nor the meetings.
     const counted = api('GET', '/v1/cards/counts', undefined, signal).catch(() => null);
+    // The imported documents: a read that fails keeps the last list, and never the meetings' board.
+    const docsAsk = api('GET', '/v1/documents', undefined, signal).catch(() => null);
     await loadMembers(signal);
     // The whole history, page by page, as "All weeks" needs it.
     const all = [];
@@ -538,6 +545,35 @@
       if (counts) weeks[week].n += m ? m.cards : 0;
       weeks[week].reread ||= isMarked(mt.id);
       weeks[week].versions.push(mt.id + ':' + (m ? m.cards_version : 0));
+    }
+    // Each imported document, as a meeting is: a source in the week it was imported, its cards
+    // counted from its own listing (the card service's counts are the meetings'). Never live.
+    const docs = await docsAsk;
+    if (docs?.ok) documents = docs.data.documents || [];
+    for (const d of documents) {
+      const week = weekOf(d.created_at);
+      const start = new Date(d.created_at);
+      sources[d.id] = {
+        label: d.title,
+        document: true,
+        week,
+        at: localDate(start).replace(/-/g, '') + start.toTimeString().slice(0, 8).replace(/:/g, ''),
+        date: (start.getMonth() + 1) + '/' + start.getDate(),
+        start: d.created_at,
+        duration_min: null,
+        live: false,
+        bot: false,
+        // Still read by the writer: its cards are drafts until it is read in full.
+        reading: d.state !== 'done',
+        importedBy: d.created_by_label || null,
+        passages: d.passage_count,
+        cards: d.cards,
+        read: d.read_through + 1,
+      };
+      weeks[week] ??= { label: mondayOf(d.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), n: counts && 0, reread: false, versions: [] };
+      if (weeks[week].n != null) weeks[week].n += d.cards;
+      weeks[week].reread ||= isMarked(d.id);
+      weeks[week].versions.push(d.id + ':' + d.cards_version);
     }
     // Inside Zoom, the meeting the board was opened from, or none while bwat has not listed
     // it: a meeting number reused every day makes yesterday's meeting the live or newest one.
@@ -671,7 +707,10 @@
       if (!r.ok) throw httpError('open cards: ', r.status);
       if (page === 0 && typeof r.data.total === 'number') total = r.data.total;
       for (const c of r.data.cards || []) {
-        items.push({ ...item(c, c.meeting.id), open: mine ? 'mine' : 'team', ownerId: c.owner_member_id || null, meeting: c.meeting });
+        // A document's card is from its document, named as the document is; a card with neither
+        // (a Carnet's) from no source the board lists.
+        const meeting = c.meeting || (c.carnet_id ? { id: c.carnet_id, title: c.carnet_title || 'Document', starts_at: null } : null);
+        items.push({ ...item(c, meeting ? meeting.id : 'todo-unknown'), open: mine ? 'mine' : 'team', ownerId: c.owner_member_id || null, meeting });
       }
       if (!r.data.next) break;
       cursor = r.data.next;
@@ -680,7 +719,7 @@
   }
 
   async function week(key, signal) {
-    const inWeek = meetings.filter((mt) => weekOf(mt.started_at) === key);
+    const inWeek = [...meetings.filter((mt) => weekOf(mt.started_at) === key), ...documents.filter((d) => weekOf(d.created_at) === key)];
     // A meeting whose cards cannot be read shows what was last read of it, or none.
     const lists = await Promise.all(inWeek.map(async (mt) => {
       reread.delete(mt.id);
@@ -710,9 +749,13 @@
     }
     const receipts = [...groups.values()].map((g) => {
       const meeting = meetings.find((m) => m.id === g.meeting);
+      const doc = !meeting && (!!documentOf(g.meeting) || c.carnet_id === g.meeting);
       const label = meeting?.title || 'Meeting ' + g.meeting.slice(0, 8);
       const seqs = g.evidence.map((e) => e.seq);
-      const range = 'e' + g.epoch + ' seq ' + Math.min(...seqs) + '-' + Math.max(...seqs);
+      const [from, to] = [Math.min(...seqs), Math.max(...seqs)];
+      // A document's passages, counted from 1 as the import says them; a meeting's transcript lines.
+      const range = doc ? (from === to ? 'passage ' + (from + 1) : 'passages ' + (from + 1) + '-' + (to + 1))
+        : 'e' + g.epoch + ' seq ' + from + '-' + to;
       return { ...g, range, receipt: label + ' · ' + range };
     });
     const separateSources = receipts.length > 1 || receipts.some((g) => g.meeting !== meetingId);
@@ -943,12 +986,12 @@
       if (!r.ok) return json(r.status, { ok: false, error: r.data.error || 'HTTP ' + r.status });
       const w = await whoami(false, signal);
       if (!members.length) await loadMembers(signal);
-      const orders = { ...r.data.meetings };
+      const orders = { ...r.data.meetings, ...r.data.documents };
       if (r.data.mine) orders[PERSONAL + label(w.member)] = r.data.mine;
       return json(200, { orders });
     },
     'POST /order': async (b) => changed(
-      await api('PUT', '/v1/orders', { ...(b.mine ? { mine: true } : { meeting_id: b.meeting }), order: b.order, version: b.version }),
+      await api('PUT', '/v1/orders', { ...(b.mine ? { mine: true } : documentOf(b.meeting) ? { carnet_id: b.meeting } : { meeting_id: b.meeting }), order: b.order, version: b.version }),
       (o) => ({ meeting: b.mine ? undefined : b.meeting, order: o.order, version: o.version })),
     // The card writer's last pass for one meeting: its phase, never its text.
     'GET /extraction-activity': async (_b, url) => {

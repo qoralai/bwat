@@ -173,14 +173,16 @@ def plain(detail_html):
 
 
 def board_digest(conn):
-    """{display_id: card} for the cards on the board (none archived), oldest first."""
+    """{display_id: card} for the cards on the board (none archived), oldest first. A
+    document's cards are on its own board (writer.documents), never a meeting's."""
     rows = conn.execute(
         f"""SELECT c.id, c.display_id, c.kind, c.title, c.version, c.status, c.meeting_id,
                   NOT ({CURRENT}),
                   c.owner_member_id, c.owner_name,
                   (SELECT w.actor_kind FROM cards.card_events w WHERE w.card_id = c.id AND w.action = 'card.owner'
                     ORDER BY w.at DESC LIMIT 1)
-             FROM cards.cards c WHERE NOT c.archived ORDER BY c.created_at, c.display_number"""
+             FROM cards.cards c WHERE NOT c.archived AND c.carnet_id IS NULL
+            ORDER BY c.created_at, c.display_number"""
     ).fetchall()
     cards = [
         {"id": r[0], "display_id": r[1], "kind": r[2], "title": r[3], "version": r[4], "meeting_id": r[6],

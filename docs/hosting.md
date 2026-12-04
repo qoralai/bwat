@@ -166,6 +166,8 @@ below). The bot, cards and web read their environment only.
 | `AWS_REGION` | | `aws` only, unless the runtime gives the region: the AWS SDK's default chain finds it and the credentials |
 | `BWAT_BOT_NAME` | | Optional: the bot's name in meetings (default `bwat`); the admin panel can change it |
 | `BWAT_FLEET_AUTOSCALE`, `BWAT_FLEET_*` | | Optional, ECS only: fleet sizing, below |
+| `BWAT_USAGE_COUNT` | | Optional: `on` sends the daily anonymous usage count; setup writes `on` unless you say no, and unset or `off` sends nothing (`docs/onboarding.md`, Install and start bwat); the admin panel's switch overrides it |
+| `BWAT_VERSION` | | Optional: the build, as the board's footer shows it (`web/README.md`); the usage count carries it, `unknown` while unset |
 
 Optional tuning, each described in `backend/README.md`: `BWAT_AUTO_JOIN`,
 `BWAT_AUTO_JOIN_REQUIRE_HOST`, `BWAT_RATE_LIMIT_SIGNIN_FAILURES_PER_MIN`,

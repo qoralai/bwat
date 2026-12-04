@@ -626,6 +626,10 @@ It names each blank value (never a value), says if the Meeting SDK file is not i
 
 bwat installs itself on this computer: the setup page starts it on its own once the steps before it are done. The first run takes several minutes. Wait for **bwat is installed and running.** If setup stops, fix what it reports and run it again.
 
+| Field | Value |
+|---|---|
+| `BWAT_USAGE_COUNT` | `on` (recommended) or `off`: once a day, bwat tells Qoral it is running, so we know bwat is used. It sends a random install id, the bwat version and tier, and ranges of members and meetings. Never names, emails, meetings or transcripts. |
+
 ```sh
 ./bwat setup -y
 ```
@@ -642,6 +646,15 @@ For Try it on this computer (local):
 **The address.** `http://localhost:<port>`. Setup picks the first free port from 8080 up, and the setup page shows the one it picked.
 
 **The meeting bot.** Building it from the SDK takes most of the first run. Without the SDK file, bwat installs and runs without its bot, and the next steps say so: download it (the Meeting SDK step) and run setup again, which builds the bot.
+
+**The usage count.** Once a day the backend sends one event to Qoral's Google Analytics. It carries:
+
+- a random id made for this install, which stays the same so Qoral can tell installs apart over time;
+- the bwat release number (`unknown` for any other build label);
+- the tier (local or production);
+- the number of members, and of meetings started in the last 30 days, each as a range (0, 1, 2-5, 6-20, 21-100 or 100+).
+
+Nothing else: no names, emails, meeting titles, transcripts or addresses, and no cookies. Like any request, it shows Google your server's public IP address, from which Google may infer an approximate location. The first one goes ten minutes after bwat starts. `off` here, or the **Send a daily anonymous usage count** switch in the admin panel under Settings, Retention, stops future sends.
 
 **Checking first.** To review `.env` before anything starts, run `./bwat setup --no-start`. It saves the settings and stops before starting bwat; a later `./bwat setup` starts it and finishes the last two steps.
 

@@ -136,7 +136,7 @@ keys=(
   BWAT_FIRST_OWNER_EMAIL BWAT_SIGNIN_CODE_SHA256
   POSTGRES_PASSWORD BWAT_OWNER_PASSWORD BWAT_RUNTIME_PASSWORD BWAT_CARDS_PASSWORD
   BWAT_ENC_KEY BWAT_FEED_KEY BWAT_CARDS_BACKEND_TOKEN BWAT_SESSION_SECRET
-  BWAT_FLEET_CREDENTIAL BWAT_CARDS_CREDENTIAL BWAT_JEV
+  BWAT_FLEET_CREDENTIAL BWAT_CARDS_CREDENTIAL BWAT_JEV BWAT_USAGE_COUNT
 )
 # .env's values are kept as e_<KEY> variables and bwat.answers' as a_<KEY>: plain
 # variables rather than associative arrays, which macOS's bash 3.2 lacks.
@@ -768,6 +768,27 @@ fi
 default BWAT_JEV on
 if [[ ! ${e_BWAT_JEV} =~ ^(on|off)$ ]]; then
   echo "BWAT_JEV must be on or off" >&2
+  exit 2
+fi
+# The daily usage count (QOR-5186): once a day the backend tells Qoral this install is
+# running (a random install id, the version, the tier, ranges of members and meetings; no
+# names, emails, meetings or transcripts). Asked once, on unless the person says no; the
+# admin panel's switch under Settings, Retention overrides it.
+if [ -z "$yes" ] && [ -z "$(given BWAT_USAGE_COUNT)" ]; then
+  current=on
+  [ "$(saved_value BWAT_USAGE_COUNT)" = off ] && current=off
+  choice='[Y/n]'
+  [ "$current" = off ] && choice='[y/N]'
+  printf '%s' "Send Qoral a daily anonymous usage count (install id, version, tier, rough member and meeting counts; no names or meetings)? $choice " >&2; read -r answer
+  case $answer in
+    [nN]*) e_BWAT_USAGE_COUNT=off ;;
+    [yY]*) e_BWAT_USAGE_COUNT=on ;;
+    *) e_BWAT_USAGE_COUNT=$current ;;
+  esac
+fi
+default BWAT_USAGE_COUNT on
+if [[ ! ${e_BWAT_USAGE_COUNT} =~ ^(on|off)$ ]]; then
+  echo "BWAT_USAGE_COUNT must be on or off" >&2
   exit 2
 fi
 write_env

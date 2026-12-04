@@ -156,6 +156,8 @@ function state() {
     q:params.get('q')||'',card:params.get('card')||'',person:params.get('person')||'',
     // A plugin's narrowing (ui/plugins.js): only the cards it names (live.js api.narrow).
     narrow:params.get('narrow')||'',
+    // Only imported documents' cards, or only meetings' (the filters column, sidebar.js).
+    kind:['imports','meetings'].includes(params.get('kind'))?params.get('kind'):'',
     // A plugin's own page in place of the cards (ui/plugins.js).
     page:params.get('page')||'',
     // The sidebar's Today (9/30): its list is today's meetings only, and
@@ -163,7 +165,9 @@ function state() {
     days:params.get('days')==='today'?'today':''};
 }
 // One meeting alone, as the meetings list and a card's meeting name open it.
-function meetingView(id) { return {source:id,card:null,q:null}; }
+// It shows its cards whichever kind was picked.
+function meetingView(id) { return {source:id,card:null,q:null,kind:null}; }
+function isImport(id) { return !!(sources[id]||LIVE.api.allSources?.[id])?.document; }
 function url(changes) {
   const q=new URLSearchParams(location.search);
   // Choosing what the board shows leaves a plugin's page (ui/plugins.js), unless it names one.
@@ -235,7 +239,7 @@ function displayTime(source,format={hour:'numeric',minute:'2-digit',timeZoneName
 let matchRev=-1, matchFor=null, matchN=-1, matchMemo=new Map();
 function matching(s,ignoreType=false) {
   if(matchRev!==cardsRev||matchFor!==cards||matchN!==cards.length){matchMemo=new Map();matchRev=cardsRev;matchFor=cards;matchN=cards.length;}
-  const k=JSON.stringify([s.source,s.scope,s.type,s.person,s.q,s.narrow,narrowing(s),viewer,!!ignoreType]);
+  const k=JSON.stringify([s.source,s.scope,s.type,s.person,s.q,s.narrow,s.kind,narrowing(s),viewer,!!ignoreType]);
   if(!matchMemo.has(k)) {
     let list=filterCards(s,ignoreType);
     for(const h of HOOKS.sort) list=h.fn(list,s,ignoreType);
@@ -277,6 +281,7 @@ function filterCards(s,ignoreType) {
   return visibleCards().filter(c=>(open?inOpenScope(c,s):s.source==='all'||inMeetings(c,picked)) &&
     (open||s.scope==='team'||(s.scope==='mine'&&!!viewer&&c.bucket==='do'&&cardOwner(c)===viewer)||(s.scope==='unassigned'&&c.bucket==='do'&&!cardOwner(c))) &&
     (ignoreType||s.scope==='mine'||s.type==='all'||c.bucket===s.type) &&
+    (!s.kind||(s.kind==='imports'?isImport(c.from):!isImport(c.from)&&c.from!=='todo-unknown')) &&
     (!s.person||cardOwner(c)===s.person||(c.bucket!=='do'&&c.raisedBy===s.person)) &&
     (!narrowing(s)||!!LIVE.api.narrow&&LIVE.api.narrow.ids.has(c.id)) &&
     (!s.q||`${c.label||c.id} ${c.title} ${cardOwner(c)}`.toLowerCase().includes(s.q.toLowerCase())));
@@ -300,9 +305,11 @@ function renderBase({keepReader=false}={}) {
   releaseListHeight();
   const s=state();
   const shown=visibleCards();
-  const todayOnly=s.days==='today', listed=Object.entries(sources).filter(([id])=>!todayOnly||todayIds().has(id));
+  const todayOnly=s.days==='today', listed=Object.entries(sources).filter(([id])=>!isImport(id)&&(!todayOnly||todayIds().has(id)));
   const listedCards=todayOnly?shown.filter(c=>cardMeetings(c).some(f=>todayIds().has(f))).length:shown.length;
-  $('.nav-meetings > .small').textContent=`${listed.length} ${listed.length===1?'meeting':'meetings'} · ${listedCards} ${listedCards===1?'card':'cards'}`;
+  // The line counts the meetings' cards alone, as the list under it; All meetings opens the imports' too.
+  const inList=shown.filter(c=>!isImport(c.from)&&(!todayOnly||cardMeetings(c).some(f=>todayIds().has(f)))).length;
+  $('.nav-meetings > .small').textContent=`${listed.length} ${listed.length===1?'meeting':'meetings'} · ${inList} ${inList===1?'card':'cards'}`;
   document.title=`BWAT · ${s.card?((cards.find(x=>x.id===s.card)||{}).label||s.card)+' · ':''}Meetings`;
   document.body.classList.toggle('detail-open',!!s.card);
   document.body.classList.toggle('reader-replaces',!!s.card&&readerMode()==='replace');
@@ -409,7 +416,7 @@ function renderReader() {
   if(!s.card) {el.innerHTML='';return;}
   if(!c){el.innerHTML='<div class="empty"><h2 id="detail-title" tabindex="-1">Card not in this snapshot.</h2><p>The link may refer to another week. Your drafts have not been deleted.</p>'+readerCloseHTML(null)+'</div>';$('#close-reader').onclick=closeReader;return;}
   const d=draft(c.id), owner=cardOwner(c);
-  const evidence=`<div class="evidence"><p class="eyebrow">FROM THE MEETING</p>${safeEvidence(c.detail)}<div class="receipt-ref">${esc(meetingName(c.from))} · ${esc(meetingDate(c.from))}<br>Receipt: ${esc(c.src||'No frame reference available')}</div></div>`;
+  const evidence=`<div class="evidence"><p class="eyebrow">${sources[c.from]?.document?'FROM THE DOCUMENT':'FROM THE MEETING'}</p>${safeEvidence(c.detail)}<div class="receipt-ref">${esc(meetingName(c.from))} · ${esc(meetingDate(c.from))}<br>Receipt: ${esc(c.src||'No frame reference available')}</div></div>`;
   // A to-do's auto-apply shows here only, never on the desk's card face.
   const {autoApply:auto}=bwatMarks(c);
   // What is so of the card, and only that: a to-do's owner, how it closed, bwat's suggestion.

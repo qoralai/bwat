@@ -33,3 +33,6 @@ harness_pebble_up() {
 
 # What Zoom's Beta Test asks for; zoom-manifest and setup -y refuse to go without them.
 export BWAT_ZOOM_COMPANY=Example BWAT_ZOOM_CONTACT_NAME=Ada BWAT_ZOOM_CONTACT_EMAIL=ada@example.com
+
+# A test stack is not an install: it never sends the daily usage count.
+export BWAT_USAGE_COUNT=off

@@ -1,6 +1,8 @@
 // The filters column opens from the ☰ button in the header (design sync 9/30; the filters
-// column mock-up, 23 Oct standup): the meetings, then a group for each plugin's items (its
-// `facets`, ui/plugins.js) and one for people. It pushes the cards aside and never covers them.
+// column mock-up, 23 Oct standup): the meetings, the imported documents, then a group for each
+// plugin's items (its `facets`, ui/plugins.js) and one for people. Once a document is imported, a
+// switch at the top shows everything, only the meetings' cards or only the imports'. The column
+// pushes the cards aside and never covers them.
 // Unpinned, a click outside it closes it; pinned, it stays open and opens with the page (the
 // stored 'open' of the old sidebar is a pin). Configure ticks whether it shows the meetings and
 // the people; a plugin is shown or hidden in Settings (the gear), the one place for it, which
@@ -11,12 +13,12 @@
 (function () {
   const KEY = 'board.nav', HIDE = 'board.nav.hide', WIDTH = 'board.nav.width';
   const MIN = 180, MAX = 560, STEP = 16;
-  const CAP = { meetings: 4, people: 10 }, PLUGIN_CAP = 8;
+  const CAP = { meetings: 4, imports: 4, people: 10 }, PLUGIN_CAP = 8;
   const btn = document.getElementById('nav-toggle'), nav = document.getElementById('meeting-nav');
   if (!btn || !nav) return;
   const pin = document.getElementById('nav-pin'), cfgBtn = document.getElementById('nav-configure');
   const config = document.getElementById('filter-config'), box = document.getElementById('filter-groups');
-  const meetingsBox = document.getElementById('filter-meetings');
+  const meetingsBox = document.getElementById('filter-meetings'), kindBox = document.getElementById('filter-kind');
   const grip = document.getElementById('nav-grip'), shell = nav.closest('.app-shell');
   let pinned = read(KEY, 'closed') === 'open', configuring = false;
   // Each plugin's items, asked for when the column opens and again on leaving a plugin's page
@@ -52,7 +54,7 @@
     paint();
   });
   function configHTML(off) {
-    return '<p class="eyebrow">Show in this column</p>' + [['meetings', 'Meetings'], ['people', 'People']].map(([g, label]) =>
+    return '<p class="eyebrow">Show in this column</p>' + [['meetings', 'Meetings'], ...(imports().length ? [['imports', 'Imports']] : []), ['people', 'People']].map(([g, label]) =>
       `<label class="filter-config-row"><input type="checkbox" data-show="${g}"${off.includes(g) ? '' : ' checked'}><span><b>${label}</b></span></label>`).join('')
       + '<p class="muted small">Only on your board.</p>'
       + (window.bwatBoard.installed().length && !LIVE.api.zoom ? '<button type="button" class="text-button filter-config-plugins" data-open-plugins>Show or hide plugins in Settings</button>' : '');
@@ -96,11 +98,27 @@
     const on = a.getAttribute('aria-current') === 'true', v = a.dataset.value;
     // The page keeps its place; the redraw puts the focus back on the picked link (redraw).
     const keep = { scroll: scrollY };
-    if (a.dataset.filter === 'meetings') { navigate({ source: on ? null : v, card: null, q: null }, keep); return; }
+    if (a.dataset.filter === 'meetings') { navigate({ ...meetingView(v), source: on ? null : v }, keep); return; }
+    // An import from a week the board does not hold opens that week.
+    if (a.dataset.filter === 'imports') { navigate({ ...meetingView(v), source: on ? null : v, ...(on || weekHeld(v) ? {} : { week: LIVE.api.allSources[v].week }) }, keep); return; }
     if (a.dataset.filter === 'people') { navigate({ person: on ? null : v, scope: 'team', type: 'all', card: null }, keep); return; }
     navigate(on ? { narrow: null, source: null } : { narrow: a.dataset.filter + ':' + v, source: LIVE.OPEN, week: null, when: null, card: null, q: null }, keep);
     PLUGIN_BOARD.refresh();
   }
+  // Every import, the newest first: `sources` holds only those of the weeks on the board.
+  function imports() { return Object.entries(LIVE.api.allSources || {}).filter(([, m]) => m.document).sort(LIVE.byAtDesc).map(([id]) => id); }
+  function weekHeld(id) {
+    const want = LIVE.requestedWeek(), all = LIVE.api.weeks || [];
+    return want === LIVE.ALL_WEEKS || (want ? [want] : all.slice(0, 2).map((w) => w.key)).includes(LIVE.api.allSources[id].week);
+  }
+  // Everything, the meetings' cards or the imports'. One meeting or import on screen gives way to
+  // them all; a window (Today, This week) and Open to-dos stay.
+  kindBox.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-kind]');
+    if (!b) return;
+    const s = state(), kind = b.dataset.kind || null;
+    navigate({ kind, card: null, ...(!kind || s.when || openView(s) ? {} : { source: 'all' }) }, { scroll: scrollY });
+  });
   box.addEventListener('click', onClick);
   meetingsBox.addEventListener('click', onClick);
 
@@ -137,13 +155,16 @@
     pin.title = pinned ? 'Kept open. Click to let it close.' : 'Keep it open';
     cfgBtn.setAttribute('aria-pressed', String(configuring));
     cfgBtn.textContent = configuring ? 'Done' : 'Configure';
-    btn.classList.toggle('filtered', !open && (!!s.person || narrowing(s)));
+    btn.classList.toggle('filtered', !open && (!!s.person || !!s.kind || narrowing(s)));
     nav.classList.toggle('no-meetings', off.includes('meetings'));
     nav.classList.toggle('configuring', configuring);
     nav.classList.toggle('all-meetings', more.has('meetings'));
     config.hidden = !configuring;
     box.hidden = configuring;
     meetingsBox.hidden = configuring;
+    const docs = imports();
+    kindBox.hidden = configuring || !docs.length;
+    for (const b of kindBox.querySelectorAll('[data-kind]')) b.setAttribute('aria-pressed', String(b.dataset.kind === s.kind));
     if (configuring) return;
     if (!open) return;
     if (lastPage && lastPage !== s.page) facets.clear();
@@ -152,18 +173,22 @@
     // Meetings, the newest first. More shows the board's whole list instead: the week picker,
     // the days and every meeting (#meeting-links, study.js).
     let mHtml = '';
+    const per = {};
+    for (const c of shown) for (const m of cardMeetings(c)) per[m] = (per[m] || 0) + 1;
     if (!off.includes('meetings')) {
-      const per = {};
-      for (const c of shown) for (const m of cardMeetings(c)) per[m] = (per[m] || 0) + 1;
       // In the Today view only today's, as the full list (study.js renderBase).
       const today = s.days === 'today' ? todayIds() : null;
-      const ids = Object.entries(sources).filter(([id]) => id !== 'todo-unknown' && (!today || today.has(id))).sort(LIVE.byAtDesc).map(([id]) => id);
+      const ids = Object.entries(sources).filter(([id]) => id !== 'todo-unknown' && !isImport(id) && (!today || today.has(id))).sort(LIVE.byAtDesc).map(([id]) => id);
       mHtml = groupHTML('meetings', 'Meetings', ids.map((id) => ({ v: id, text: meetingName(id), n: per[id] || 0 })),
         sources[s.source] ? s.source : null, CAP.meetings, { alwaysMore: true, rows: !more.has('meetings') });
     }
     if (drawnMeetings !== mHtml) { redraw(meetingsBox, mHtml); drawnMeetings = mHtml; }
     const [narrowName, ...key] = s.narrow.split(':');
     let html = '';
+    if (docs.length && !off.includes('imports')) {
+      html += groupHTML('imports', 'Imports', docs.map((id) => ({ v: id, text: LIVE.api.allSources[id].label, n: weekHeld(id) ? per[id] || 0 : LIVE.api.allSources[id].cards })),
+        isImport(s.source) ? s.source : null, CAP.imports);
+    }
     for (const f of window.bwatBoard.features().filter((x) => typeof x.facets === 'function')) {
       if (!facets.has(f.name)) {
         facets.set(f.name, null);

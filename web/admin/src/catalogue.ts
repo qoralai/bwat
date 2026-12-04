@@ -169,6 +169,16 @@ export const SETTINGS: readonly SettingDef[] = [
     codeDefault: 10,
     servedTo: ['cards'],
   },
+  {
+    // The daily anonymous usage count. Unset, the backend reads BWAT_USAGE_COUNT: on only
+    // when the installer wrote on, so off here, where nothing sets it.
+    key: 'usage_count_enabled',
+    section: 'retention',
+    label: 'Send a daily anonymous usage count',
+    kind: { type: 'boolean' },
+    codeDefault: false,
+    servedTo: [],
+  },
   // Jev scores new transcript lines and starts the card writer as soon as something
   // card-worthy is said; the cards service reads these four. Off, cards keep the cadence.
   {

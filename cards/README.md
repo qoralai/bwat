@@ -121,6 +121,48 @@ nothing. Deleting the later meeting takes the card home too. The gateway must ro
 to cards: `setup/Caddyfile` does; a load balancer built from `docs/hosting.md` needs
 `/v1/cards/*/move-back` in its card-service rule.
 
+## Cards with no meeting: each person's Carnet
+
+A person adds a card from their agent (the plugin) with no meeting attached (QOR-5046).
+`POST /v1/cards` `{"kind", "title", "note"?, "owner_member_id"?, "origin"?}`:
+- `kind` is `task`, `decision`, `question` or `risk`.
+- `title` is 1-300 characters; `note` is plain text up to 2,000 characters, kept as the card's detail.
+- `owner_member_id` defaults to the person.
+- `origin` is `{"repo"?, "branch"?}`, each one line of at most 200 characters. It says where the card was added from and never carries conversation text.
+- Anything else is `400 {"error": "invalid_body"}`, and a title or note over its limit is `400 {"error": "too_long"}`.
+
+It answers `201` with the card, `"meeting": null`. The card is live at once (`open`) because a person made it: its creation is the person's act, so its 10-day clock starts then. The owner is set as Change owner sets it, recorded as the person's, so the person's own card is taken on and the writer never changes that owner.
+
+Every card object carries three fields for this:
+- `created_by_member_id`: whose Carnet the card is on. It becomes null once that member is removed.
+- `created_by_label`: their name.
+- `origin`: where the card was added from.
+
+On such a card, `meeting_id`, `occurrence_id` and `home_meeting_id` are null, and `meeting` is null on the open list and on a card read on its own. It takes every action a meeting's card does. Its brief says `Card <id> on <name>'s Carnet.`, and `POST /v1/cards/facts` names it with a null `meeting_id` and `meeting_number`. It is never deleted with a meeting, and `GET /v1/cards/counts` never lists it.
+
+`GET /v1/carnets` answers `{"carnets": [{"member_id", "label", "cards", "cards_version"}]}`:
+- One entry for each member whose Carnet holds a card that is not archived.
+- `member_id` and `label` are null for the cards of removed members ("Former member's Carnet").
+- `cards_version` is a digest, like the one in counts.
+
+`GET /v1/carnets/{member_id|former}/cards` lists one Carnet's cards, archived ones too, newest first. Any member reads any Carnet (D148).
+
+Its drag order is `PUT /v1/orders` `{"carnet_member_id", "order", "version"}`, shared like a meeting's. `GET /v1/orders` adds `"carnets": {member_id: {"order", "version"}}`. A save names exactly one scope (`mine`, `meeting_id` or `carnet_member_id`).
+
+The edge sends `POST /v1/cards` (POST only), `GET /v1/carnets` and `GET /v1/carnets/*/cards` to cards: `setup/Caddyfile` does, and the hosted ALB needs the same rules (QOR-5048).
+
+## Imported documents
+
+A person imports a document, or a folder of them, with `POST /v1/documents` `{"title", "text"}` or `{"title", "files": [{"path", "text"}]}` (the plugin's `bwat_docs_import`). It is kept as a carnet (`cards.carnets`) of numbered passages, each under the heading path it sits in (`docs/db.md > Choice`), and the writer reads it a window of passages at a time (`writer/documents.py`), taking turns with any other document being read, as it reads a meeting's transcript lines. Each card quotes the passages it came from, with the heading path as the quote's speaker.
+
+A document's card has no meeting (`meeting_id` and `meeting` null) and names its carnet (`carnet_id`, `carnet_title`). It is a draft until the whole document is read, or until a person acts on it, and takes every action a meeting's card does. The open list (`GET /v1/cards?status=open`) holds a document's live cards, never its drafts. Its brief says `Card <id> from the document "<title>".`
+
+A member may have 3 documents being read at once; another import meanwhile is `429 {"error": "too_many_documents"}`.
+
+`GET /v1/documents` answers `{"documents": [{"id", "title", "created_by_member_id", "created_by_label", "created_at", "state", "read_through", "passage_count", "error", "cards", "cards_version"}]}`, newest first: `state` is `reading` or `done`, `read_through` the last passage read (-1 before the first), `error` the last window's failure code, and `cards` and `cards_version` count its cards as `GET /v1/cards/counts` counts a meeting's. `GET /v1/documents/{id}/cards` lists its cards, archived ones too, in the order the document holds them.
+
+Its drag order is `PUT /v1/orders` `{"carnet_id", "order", "version"}`, and `GET /v1/orders` adds `"documents": {carnet_id: {"order", "version"}}`. A save names exactly one scope: `mine`, `meeting_id`, `carnet_member_id` or `carnet_id`.
+
 ## Open to-dos: every meeting's open cards
 
 `GET /v1/cards?status=open` lists the open cards of every meeting the person may read, by

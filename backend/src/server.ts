@@ -37,6 +37,7 @@ import { assertRuntimeRole } from './db/runtime-role.ts';
 import { nobodySignedIn, peopleAuth, peopleAuthConfig, type AuthenticatePerson } from './people-auth.ts';
 import { repeat } from './repeat.ts';
 import { retentionFromSettings, startRetention } from './retention.ts';
+import { startUsageCount, usageFromSettings } from './usage.ts';
 import { allocateAndLog, allocationRoutes } from './routes/allocations.ts';
 import { assignmentRoutes } from './routes/assignment.ts';
 import { botSettingsRoutes } from './routes/bot-settings.ts';
@@ -491,9 +492,12 @@ export async function start(
     });
   }, options.sweepMs ?? SWEEP_MS);
   const stopRetention = startRetention(pool, retentionFromSettings(pool), app.log);
+  // QOR-5186: the daily usage count, unless the installer or an admin said no (src/usage.ts).
+  const stopUsage = startUsageCount(pool, usageFromSettings(pool), { version: env.BWAT_VERSION?.trim(), tier: signIn.tier }, app.log);
   const fleetLoop = fleetPass && repeat(fleetPass, options.fleetMs ?? FLEET_MS);
   app.addHook('onClose', async () => {
     await stopRetention();
+    await stopUsage();
     await sweep.stop();
     await fleetLoop?.stop();
     await pool.end();

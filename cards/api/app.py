@@ -46,7 +46,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool, PoolTimeout
 
-from writer import lifecycle
+from writer import documents, lifecycle
 from writer.hints import KINDS
 from writer.loop import SETTINGS_UNAVAILABLE
 from writer.window import plain, stamp
@@ -66,6 +66,12 @@ GOOGLE_TOKEN_MAX = 4096
 # never a person and are refused here.
 PERSON_TOKEN = re.compile(r"bw(?![bcf]_)[a-z]_[A-Za-z0-9_-]{43}")
 MAX_BODY = 16384  # the bodies here are a few ids
+# A document import's body (POST /v1/documents): its text, JSON-escaped, and its title.
+DOCUMENT_BODY_MAX = 4 * documents.DOCUMENT_MAX + 4096
+DOCUMENT_TITLE_MAX = 200
+# A folder's import: how many files, and how long each one's path (one line).
+DOCUMENT_FILES_MAX = 1000
+DOCUMENT_PATH_MAX = 150
 MAX_KNOWN = 10_000
 TITLE_MAX = 300
 NOTE_MAX = 2000
@@ -119,6 +125,11 @@ OPEN_LIMIT = 100
 OPEN_LIMIT_MAX = 200
 OPEN_TOTAL_MAX = 1000
 OPEN_PARAMS = {"status", "owner", "limit", "cursor"}
+# A person's card with no meeting (QOR-5046): the contract's kinds, to the database's.
+CREATE_KINDS = {"task": "todo", "decision": "decision", "question": "question", "risk": "risk"}
+# Where it was added from: these keys only, each one short line.
+ORIGIN_KEYS = {"repo", "branch"}
+ORIGIN_PART_MAX = 200
 # What the board says after Merge now / Link now (QOR-4770), and why a pair was refused.
 HINT_OUTCOMES = {"merged": "Merged", "linked": "Linked", "gone": "That card is no longer on the board"}
 HINT_REFUSALS = {
@@ -235,17 +246,26 @@ CARD_COLUMNS = f"""
        to_char(o.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"'),
        {lifecycle.HOME}::text,
        (SELECT CASE WHEN x.link_id IS NULL THEN 'writer' ELSE 'merge' END FROM cards.card_carries x
-         WHERE x.card_id = c.id AND x.revoked_at IS NULL ORDER BY x.created_at DESC, x.id DESC LIMIT 1)"""
+         WHERE x.card_id = c.id AND x.revoked_at IS NULL ORDER BY x.created_at DESC, x.id DESC LIMIT 1),
+       -- A card with no meeting (QOR-5046): the member whose Carnet it is on, by name, and
+       -- where they added it from.
+       c.created_by_member_id::text,
+       (SELECT {label("cb")} FROM bwat.v_cards_members cb WHERE cb.member_id = c.created_by_member_id),
+       c.origin,
+       -- A document's card: its carnet, and the document's title.
+       c.carnet_id::text,
+       (SELECT d.title FROM cards.carnets d WHERE d.id = c.carnet_id)"""
+# A card with no meeting (QOR-5046) has no occurrence: o is all null for it.
 CARD_FROM = """
   FROM cards.cards c
-  JOIN bwat.v_cards_occurrences o ON o.meeting_id = c.meeting_id
+  LEFT JOIN bwat.v_cards_occurrences o ON o.meeting_id = c.meeting_id
   LEFT JOIN bwat.v_cards_members m ON m.member_id = c.owner_member_id
 """
 CARDS = f"SELECT {CARD_COLUMNS}{CARD_FROM}"
 # The meeting a card was said in, for the open list and a card read on its own (QOR-4830):
 # the reader may hold none of that meeting's other cards to name it by.
-MEETING = """json_build_object('id', o.meeting_id::text, 'title', o.title,
-                         'starts_at', to_char(o.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"'))"""
+MEETING = """CASE WHEN o.meeting_id IS NOT NULL THEN json_build_object('id', o.meeting_id::text, 'title', o.title,
+                         'starts_at', to_char(o.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"')) END"""
 # The start of the paragraph clarify() adds with a request id, or the writer with "bwat" when it
 # closes a draft question the room answered (writer.window.withdraw): a question's answer. Only this
 # exact tag counts as one. A person's note is html.escape'd (`<` and `"` become entities) and
@@ -257,6 +277,10 @@ CLARIFY_MARK = '<p data-clarify="'
 # board's own sign of one: its answer's CLARIFY_MARK paragraph).
 OPEN = f"""c.status = {ON_BOARD} AND NOT c.archived AND {lifecycle.CURRENT}
        AND NOT (c.kind = 'question' AND strpos(c.detail_html, '{CLARIFY_MARK}') > 0)"""
+
+
+class Created(dict):
+    """A handler's answer for something it made: 201."""
 
 
 class Refused(Exception):
@@ -271,7 +295,8 @@ def card_view(row):
     (card_id, meeting_id, occurrence, display_id, kind, title, detail, owner, owner_label, archived, status, version,
      evidence, routed, owner_name, owner_by, superseded_by, answered_by,
      contexts, merged_into, merged_from, merged_evidence, related, hint, accepted, idle_days, withdrawn,
-     auto_apply_confidence, suggested_action, started_at, home, carried_by) = row
+     auto_apply_confidence, suggested_action, started_at, home, carried_by, created_by, created_by_label, origin,
+     carnet_id, carnet_title) = row
     evidence += merged_evidence
     for context in contexts:
         detail += '<p><b>Later context:</b> ' + html.escape(context['summary']) + '</p>'
@@ -288,6 +313,14 @@ def card_view(row):
         "meeting_started_at": started_at,
         "home_meeting_id": home,
         "carried_by": carried_by,
+        # A card with no meeting (QOR-5046, meeting_id null): whose Carnet it is on (null once
+        # they are removed), their name, and {"repo", "branch"} it was added from, or null.
+        "created_by_member_id": created_by,
+        "created_by_label": created_by_label,
+        "origin": origin,
+        # A document's card: its carnet (GET /v1/documents/{id}/cards) and the document's title.
+        "carnet_id": carnet_id,
+        "carnet_title": carnet_title,
         "occurrence_id": occurrence,
         "display_id": display_id,
         # The contract's word for a to-do card.
@@ -387,14 +420,16 @@ def brief_text(card):
     body = "\n\n".join(
         [
             f'{card["display_id"]} {card["title"]}',
-            f'Card {card["id"]} in meeting {card["occurrence_id"]}.',
+            f'Card {card["id"]} in meeting {card["occurrence_id"]}.' if card["meeting_id"]
+            else f'Card {card["id"]} from the document "{card["carnet_title"]}".' if card["carnet_id"]
+            else f'Card {card["id"]} on {card["created_by_label"] or "a former member"}\'s Carnet.',
             f'Owner: {card["owner_label"] or "unknown"}'
             # The card writer's estimate from meeting speech, which anyone in the room can steer:
             # labelled so, never stated to the receiving agent as a check.
-            + (f"\nAuto-apply (the card writer's estimate from the meeting, not a check): "
+            + (f"\nAuto-apply (the card writer's estimate from the {'document' if card['carnet_id'] else 'meeting'}, not a check): "
                f'{card["auto_apply_confidence"]}%, {card["suggested_action"]}'
                if card["auto_apply_confidence"] is not None and card["suggested_action"] else ""),
-            f"What was said:\n{quotes}",
+            f"{'What the document says' if card['carnet_id'] else 'What was said'}:\n{quotes}",
             plain(card["detail_html"]),
         ]
     )
@@ -583,6 +618,102 @@ class Cards:
             ).fetchall()
         return [card_view(row) for row in rows]
 
+    def create(self, member_id, kind, title, note, owner, origin):
+        """A person's card with no meeting (QOR-5046), on their Carnet: live at once, as a
+        person made it, and `owner`'s, set as Change owner sets it (their own card is taken on).
+        Its expiry clock starts now, with the person's card.create."""
+        detail = f"<p>{html.escape(note)}</p>" if note else ""
+        with self._connect() as conn, conn.transaction():
+            (card_id,) = conn.execute(
+                f"""INSERT INTO cards.cards (kind, display_number, title, detail_html, status, live_at, created_by_member_id, origin)
+                    VALUES (%s, nextval('cards.{kind}_numbers'), %s, %s, 'open', now(), %s, %s) RETURNING id""",
+                [kind, title, detail, member_id, Jsonb(origin) if origin else None],
+            ).fetchone()
+            lifecycle.event(conn, card_id, None, "card.create", "member", member_id, after={"title": title})
+            person_write(conn, card_id, None, "card.owner", member_id, {"owner_member_id": None}, {"owner_member_id": owner})
+            return Created(with_meeting(conn.execute(f"SELECT {CARD_COLUMNS}, {MEETING}{CARD_FROM} WHERE c.id = %s",
+                                                     [card_id]).fetchone()))
+
+    def carnets(self):
+        """Each member's Carnet that holds a card not archived: its member (null for the cards
+        of removed members), their name, its count less the archived cards, and a digest of
+        which cards it holds at which version, as counts() has for a meeting."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""SELECT cb.member_id::text, {label("cb")}, count(*) FILTER (WHERE NOT c.archived),
+                           bit_xor(hashtextextended(c.id::text || ':' || c.version, 0))
+                      FROM cards.cards c LEFT JOIN bwat.v_cards_members cb ON cb.member_id = c.created_by_member_id
+                     WHERE c.meeting_id IS NULL AND c.carnet_id IS NULL
+                     GROUP BY cb.member_id, cb.display_name, cb.email HAVING count(*) FILTER (WHERE NOT c.archived) > 0"""
+            ).fetchall()
+        return {"carnets": [{"member_id": m, "label": name, "cards": n, "cards_version": int(v)} for m, name, n, v in rows]}
+
+    def for_carnet(self, key):
+        """The cards on one Carnet, newest first: a member's id, or `former` for the cards of
+        removed members."""
+        if key == "former":
+            whose, params = "c.created_by_member_id IS NULL", []
+        elif is_uuid(key):
+            whose, params = "c.created_by_member_id = %s", [key]
+        else:
+            raise Refused(404, "not_found")
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"{CARDS} WHERE c.meeting_id IS NULL AND c.carnet_id IS NULL AND {whose} ORDER BY c.created_at DESC, c.id DESC", params
+            ).fetchall()
+        return [card_view(row) for row in rows]
+
+    def import_document(self, member_id, title, text=None, files=None):
+        """A document's carnet (writer.documents): its passages stored, for the writer to read
+        into cards. Answers the carnet as documents() lists it."""
+        with self._connect() as conn, conn.transaction():
+            if documents.reading_full(conn, member_id):
+                raise Refused(429, "too_many_documents")
+            try:
+                carnet_id, _ = documents.import_document(conn, member_id, title, text, files)
+            except ValueError as err:
+                raise Refused(400, "too_long" if str(err) == "too_long" else "invalid_body") from err
+            return Created(self._documents(conn, carnet_id)[0])
+
+    def documents(self):
+        """Every document's carnet, newest first."""
+        with self._connect() as conn:
+            return {"documents": self._documents(conn)}
+
+    def _documents(self, conn, carnet_id=None):
+        """Each carnet: its document's title, who imported it (null once removed) and when,
+        whether the writer is still reading it, how far (read_through of passage_count, the
+        last passage read), the last window's error code, and how many cards it holds less
+        the archived ones, with a digest of which at which version, as counts() has."""
+        rows = conn.execute(
+            f"""SELECT d.id::text, d.title, d.created_by_member_id::text,
+                       (SELECT {label("cb")} FROM bwat.v_cards_members cb WHERE cb.member_id = d.created_by_member_id),
+                       to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"'),
+                       d.state, d.read_through, d.passage_count, d.error,
+                       count(c.id) FILTER (WHERE NOT c.archived),
+                       COALESCE(bit_xor(hashtextextended(c.id::text || ':' || c.version, 0)), 0)
+                  FROM cards.carnets d LEFT JOIN cards.cards c ON c.carnet_id = d.id
+                 WHERE %s::uuid IS NULL OR d.id = %s::uuid
+                 GROUP BY d.id ORDER BY d.created_at DESC, d.id DESC""",
+            [carnet_id, carnet_id],
+        ).fetchall()
+        return [{"id": i, "title": t, "created_by_member_id": by, "created_by_label": by_label, "created_at": at,
+                 "state": state, "read_through": through, "passage_count": n, "error": error,
+                 "cards": count, "cards_version": int(version)}
+                for i, t, by, by_label, at, state, through, n, error, count, version in rows]
+
+    def for_document(self, carnet_id):
+        """The cards on one document's carnet, archived ones too, oldest first: the order the
+        document holds them in."""
+        if not is_uuid(carnet_id):
+            raise Refused(404, "not_found")
+        with self._connect() as conn:
+            if conn.execute("SELECT 1 FROM cards.carnets WHERE id = %s", [carnet_id]).fetchone() is None:
+                raise Refused(404, "not_found")
+            rows = conn.execute(f"{CARDS} WHERE c.carnet_id = %s ORDER BY c.created_at, c.display_number",
+                                [carnet_id]).fetchall()
+        return [card_view(row) for row in rows]
+
     def counts(self):
         """How many cards each meeting's list holds (those at home in it, QOR-5000) less the archived ones, as the board's week
         picker counts them, and a digest of which cards it holds at which version, archived ones
@@ -602,6 +733,7 @@ class Cards:
                             f"""SELECT home::text, count(*) FILTER (WHERE NOT archived),
                                        bit_xor(hashtextextended(id::text || ':' || version, 0))
                                   FROM (SELECT {lifecycle.HOME} AS home, c.id, c.archived, c.version FROM cards.cards c) h
+                                 WHERE home IS NOT NULL
                                  GROUP BY home HAVING count(*) FILTER (WHERE NOT archived) > 0"""
                         ).fetchall()
                 except psycopg.Error as err:
@@ -639,10 +771,11 @@ class Cards:
         """One page of the open cards of every meeting, newest first (ties by id), only
         `owner`'s when one is named, from just after the card `after` names. The first page
         (no `after`) also says how many match in all, counted up to OPEN_TOTAL_MAX; a later page
-        never recounts (a reader keeps the first page's)."""
-        matching, params = OPEN, []
+        never recounts (a reader keeps the first page's). A document's drafts are the writer's
+        while it reads the document, and there can be thousands: only its live cards are here."""
+        matching, params = f"{OPEN} AND (c.carnet_id IS NULL OR c.status <> 'draft')", []
         if owner:
-            matching, params = f"{OPEN} AND c.owner_member_id = %s", [owner]
+            matching, params = f"{matching} AND c.owner_member_id = %s", [owner]
         page, page_params = matching, params
         if after:
             page, page_params = f"{matching} AND (c.created_at, c.id) < (%s, %s::uuid)", [*params, *after]
@@ -676,7 +809,7 @@ class Cards:
                                  WHERE e.card_id = c.id AND e.action IN ('card.archive', 'card.expire')) END,
                            COALESCE((SELECT array_agg(l.from_card_id::text ORDER BY l.created_at) FROM cards.card_links l
                                       WHERE l.to_card_id = c.id AND l.kind = 'merges' AND l.revoked_at IS NULL), '{{}}')
-                      FROM cards.cards c JOIN bwat.v_cards_occurrences o ON o.meeting_id = c.meeting_id
+                      FROM cards.cards c LEFT JOIN bwat.v_cards_occurrences o ON o.meeting_id = c.meeting_id
                      WHERE c.id = ANY(%s::uuid[]) OR o.meeting_number = ANY(%s::text[])""",
                 [card_ids, meeting_numbers],
             ).fetchall()
@@ -902,32 +1035,37 @@ class Cards:
         return row[0] if row else "someone"
 
     def orders(self, member_id):
-        """Every meeting's shared order, and this member's own."""
+        """Every meeting's shared order, every Carnet's (QOR-5046), every document's, and this
+        member's own."""
         with self._connect() as conn:
             rows = conn.execute(
-                """SELECT meeting_id::text, card_ids, version FROM cards.card_orders
-                    WHERE meeting_id IS NOT NULL OR member_id = %s""",
+                """SELECT meeting_id::text, carnet_member_id::text, carnet_id::text, card_ids, version FROM cards.card_orders
+                    WHERE meeting_id IS NOT NULL OR carnet_member_id IS NOT NULL OR carnet_id IS NOT NULL
+                       OR member_id = %s""",
                 [member_id],
             ).fetchall()
-        meetings, mine = {}, None
-        for meeting_id, card_ids, version in rows:
-            if meeting_id is None:
-                mine = {"order": card_ids, "version": version}
-            else:
+        meetings, carnets, docs, mine = {}, {}, {}, None
+        for meeting_id, carnet, document, card_ids, version in rows:
+            if meeting_id is not None:
                 meetings[meeting_id] = {"order": card_ids, "version": version}
-        return {"meetings": meetings, "mine": mine}
+            elif carnet is not None:
+                carnets[carnet] = {"order": card_ids, "version": version}
+            elif document is not None:
+                docs[document] = {"order": card_ids, "version": version}
+            else:
+                mine = {"order": card_ids, "version": version}
+        return {"meetings": meetings, "carnets": carnets, "documents": docs, "mine": mine}
 
-    def set_order(self, member_id, meeting_id, order, version):
-        """Replaces a meeting's shared order (meeting_id) or this member's own (None), if it
-        is still at `version` (0 for one nobody has saved). A stale save is refused with
-        the order as it stands, so the board shows it rather than undoing it."""
-        if meeting_id is not None and not is_uuid(meeting_id):
+    def set_order(self, member_id, key, owner, order, version):
+        """Replaces the order `key` names for `owner`: a meeting's shared order (meeting_id), a
+        Carnet's (carnet_member_id), a document's (carnet_id) or this member's own (member_id),
+        if it is still at `version` (0 for one nobody has saved). A stale save is refused with the
+        order as it stands, so the board shows it rather than undoing it."""
+        if not is_uuid(owner):
             raise Refused(404, "not_found")
         if (type(version) is not int or not isinstance(order, list) or len(order) > ORDER_MAX
                 or not all(is_uuid(card) for card in order) or len(set(order)) != len(order)):
             raise Refused(400, "invalid_body")
-        key = "meeting_id" if meeting_id is not None else "member_id"
-        owner = meeting_id if meeting_id is not None else member_id
         with self._connect() as conn, conn.transaction():
             # Seeded before it is locked: two first savers would otherwise both find no row.
             try:
@@ -996,6 +1134,8 @@ def text_arg(body, key, limit, required=False):
     if not isinstance(value, str):
         raise Refused(400, "invalid_body")
     value = value.strip()
+    if "\x00" in value:  # Postgres cannot store NUL; a 400 here, not a 500 there
+        raise Refused(400, "invalid_body")
     if len(value) > limit:
         raise Refused(400, "too_long")
     if required and not value:
@@ -1041,6 +1181,23 @@ def owner_arg(body, key):
     if not is_uuid(owner):
         raise Refused(400, "invalid_body")
     return str(uuid.UUID(owner))
+
+
+ORIGIN_JSON_MAX = 600  # as the cards.cards.origin CHECK (migration 0050)
+
+
+def origin_arg(body):
+    """Where a card with no meeting was added from ({"repo", "branch"}, either may be left out),
+    or None; anything else is refused."""
+    origin = body.get("origin")
+    if origin is None:
+        return None
+    if not (isinstance(origin, dict) and set(origin) <= ORIGIN_KEYS
+            and all(note_part(value, ORIGIN_PART_MAX) for value in origin.values())):
+        raise Refused(400, "invalid_body")
+    if len(json.dumps(origin)) > ORIGIN_JSON_MAX:  # the column's CHECK counts escaped characters
+        raise Refused(400, "invalid_body")
+    return origin or None
 
 
 def add_todo(conn, question, member_id, name, text, by, owner, to):
@@ -1294,10 +1451,55 @@ def make_server(dsn, backend, backend_token, port=8000, host="0.0.0.0", clock=ti
 
     def set_order(match, member_id, body):
         # The scope is named, never assumed: a body without one must not overwrite "My to-dos".
-        if body.get("mine") is not True and body.get("meeting_id") is None:
+        scopes = [key for key in ("mine", "meeting_id", "carnet_member_id", "carnet_id") if body.get(key) not in (None, False)]
+        if len(scopes) != 1 or (scopes == ["mine"] and body["mine"] is not True):
             raise Refused(400, "invalid_body")
-        meeting = None if body.get("mine") is True else body["meeting_id"]
-        return cards.set_order(member_id, meeting, body.get("order"), body.get("version"))
+        key, owner = ("member_id", member_id) if scopes == ["mine"] else (scopes[0], body[scopes[0]])
+        return cards.set_order(member_id, key, owner, body.get("order"), body.get("version"))
+
+    def create_card(match, member_id, body):
+        """POST /v1/cards (QOR-5046): a person's card with no meeting, on their Carnet."""
+        kind = CREATE_KINDS.get(body.get("kind")) if isinstance(body.get("kind"), str) else None
+        if kind is None:
+            raise Refused(400, "invalid_body")
+        title = text_arg(body, "title", TITLE_MAX, required=True)
+        note = text_arg(body, "note", NOTE_MAX)
+        owner = owner_arg(body, "owner_member_id") or member_id
+        return cards.create(member_id, kind, title, note, owner, origin_arg(body))
+
+    def import_document(match, member_id, body):
+        """POST /v1/documents: a document's carnet, read into cards by the writer. The body
+        holds the document's `text`, or `files` ([{"path", "text"}], a folder's documents
+        in order) for one carnet of them all; either way at most DOCUMENT_MAX characters."""
+        title = text_arg(body, "title", DOCUMENT_TITLE_MAX, required=True)
+        text, files = body.get("text"), body.get("files")
+        if (text is None) == (files is None):
+            raise Refused(400, "invalid_body")
+        if files is not None:
+            if not (isinstance(files, list) and 1 <= len(files) <= DOCUMENT_FILES_MAX and all(
+                    isinstance(f, dict) and set(f) == {"path", "text"} and note_part(f["path"], DOCUMENT_PATH_MAX)
+                    and isinstance(f["text"], str) and "\x00" not in f["text"] for f in files)):
+                raise Refused(400, "invalid_body")
+            size = sum(len(f["text"]) for f in files)
+        elif not isinstance(text, str) or "\x00" in text:
+            raise Refused(400, "invalid_body")
+        else:
+            size = len(text)
+        if size > documents.DOCUMENT_MAX:
+            raise Refused(400, "too_long")
+        return cards.import_document(member_id, title, text, files)
+
+    def list_documents(match, member_id, query):
+        return cards.documents()
+
+    def document_cards(match, member_id, query):
+        return cards.for_document(match[1])
+
+    def carnets(match, member_id, query):
+        return cards.carnets()
+
+    def carnet_cards(match, member_id, query):
+        return cards.for_carnet(match[1])
 
     def brief(match, member_id, body):
         return brief_text(cards.actionable(match[1]))
@@ -1472,6 +1674,12 @@ def make_server(dsn, backend, backend_token, port=8000, host="0.0.0.0", clock=ti
         ("GET", re.compile(r"^/v1/occurrences/([^/]+)/cards$"), "person", occurrence_cards),
         ("GET", re.compile(r"^/v1/occurrences/([^/]+)/activity$"), "person", occurrence_activity),
         ("GET", re.compile(r"^/v1/cards$"), "person", open_cards),
+        ("POST", re.compile(r"^/v1/cards$"), "person", create_card),
+        ("GET", re.compile(r"^/v1/carnets$"), "person", carnets),
+        ("POST", re.compile(r"^/v1/documents$"), "person", import_document),
+        ("GET", re.compile(r"^/v1/documents$"), "person", list_documents),
+        ("GET", re.compile(r"^/v1/documents/([^/]+)/cards$"), "person", document_cards),
+        ("GET", re.compile(r"^/v1/carnets/([^/]+)/cards$"), "person", carnet_cards),
         # Before one card: "counts" is not a card id.
         ("GET", re.compile(r"^/v1/cards/counts$"), "person", card_counts),
         ("GET", re.compile(r"^/v1/cards/([^/]+)$"), "person", one_card),
@@ -1525,13 +1733,22 @@ def make_server(dsn, backend, backend_token, port=8000, host="0.0.0.0", clock=ti
                     if match and route_method == method:
                         # The body is read before the bearer is checked: refusing a request
                         # with its body unread resets the connection under the 401.
-                        body = self.body()
-                        member_id = {"person": self.person, "backend": self.backend, "service": self.service}[scheme]()
+                        authorize = {"person": self.person, "backend": self.backend, "service": self.service}[scheme]
+                        # Only a document import may be large, and its bearer is checked before
+                        # its body is read: no one unsigned-in makes the service read megabytes.
+                        if handle is import_document:
+                            member_id = authorize()
+                            body = self.body(DOCUMENT_BODY_MAX)
+                        else:
+                            body = self.body()
+                            member_id = authorize()
                         # A GET has no body to act on: its handler gets the parsed query string.
                         if method == "GET":
                             body = parse_qs(query, keep_blank_values=True)
                         result = handle(match, member_id, body)
-                        return self.reply(200, result) if result is not None else self.reply(204, None)
+                        if result is None:
+                            return self.reply(204, None)
+                        return self.reply(201 if isinstance(result, Created) else 200, result)
                 raise Refused(404, "not_found")
             except Refused as refused:
                 retry = [("Retry-After", str(refused.retry_after))] if isinstance(refused, RateLimited) else []
@@ -1593,14 +1810,14 @@ def make_server(dsn, backend, backend_token, port=8000, host="0.0.0.0", clock=ti
             except ValueError:
                 return self.client_address[0]
 
-        def body(self):
+        def body(self, limit=MAX_BODY):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError as err:
                 raise Refused(400, "invalid_body") from err
             if length < 0:
                 raise Refused(400, "invalid_body")
-            if length > MAX_BODY:
+            if length > limit:
                 raise Refused(413, "too_large")
             if not length:
                 return {}

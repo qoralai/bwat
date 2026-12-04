@@ -60,7 +60,16 @@ from psycopg.types.json import Jsonb
 
 from writer import jev as jev_state
 from writer import lifecycle
-from writer.limits import BACKOFF, LEASE, RECONCILE_LOCK, RECONCILIATION_ATTEMPTS, TRY_LOCK, UNLOCK
+from writer.documents import STOPPED, read_document_window, record_error, taking_turns
+from writer.limits import (
+    BACKOFF,
+    DOCUMENT_LOCK,
+    LEASE,
+    RECONCILE_LOCK,
+    RECONCILIATION_ATTEMPTS,
+    TRY_LOCK,
+    UNLOCK,
+)
 from writer.model import (
     MODEL_UNAVAILABLE,
     OUT_OF_CREDIT,
@@ -78,6 +87,8 @@ CONTEXT_LINES = 60
 # How long the board shows a pass's phase before it reads as idle.
 ACTIVITY_TTL_S = 60
 SETTINGS_EVERY_S = 30  # between settings reads; an unchanged answer is a 304
+DOCUMENT_WAIT_MAX_S = 3600  # the longest wait before a document's failed window is tried again
+DOCUMENT_PAID_FAILURES = 5  # answered model calls a document's window may waste before it stops
 JEV_EVERY_S = 5  # at most one Jev check per meeting in this long
 MIN_GAP_S = 5  # between two reads of a meeting while Jev paces it
 JEV_HOLD_S = 30  # the cadence paces a meeting this long after a Jev failure
@@ -105,6 +116,16 @@ class WriterLoop:
         self._last_pass = {}
         self._failed = set()
         self._reconcile_outages = {}
+        # {carnet_id: when its next window may be tried}, after a failed one.
+        self._document_wait = {}
+        # {carnet_id: (failures, the ones whose model call was answered, so paid for)} since its
+        # last window that landed, and the settings they failed under.
+        self._document_failures = {}
+        self._document_settings = None
+        # Replies whose cards are not saved yet (writer.documents.read_document_window).
+        self._document_replies = {}
+        # The document the last window was read from, for taking turns (writer.documents.taking_turns).
+        self._document_last = None
         self._wall = wall
         # Jev pacing (QOR-4769), per meeting: when Jev may be asked again after a failure,
         # when it was last asked and the newest line it saw, and when each unread line
@@ -438,6 +459,75 @@ class WriterLoop:
         with model_http(settings, self._model_transport) as http:
             hints.check(self._dsn, JevClient(http, settings.jev.model, settings.jev.api_key, self._clock),
                         settings.jev.link_threshold_pct)
+
+    def _documents(self):
+        """Reads the next window of a document still being read (writer.documents), one
+        window a call, the documents taking turns (taking_turns). A carnet whose window failed
+        waits EVERY_S before it is tried again, then twice as long each time, up to
+        DOCUMENT_WAIT_MAX_S; after DOCUMENT_PAID_FAILURES answered calls it stops. New
+        settings (a new key or model) or a restart tries it again at once. A gone model
+        pauses the writer for documents too. A session advisory lock per carnet covers
+        the model call, so two card services never read the same window."""
+        if self.paused is not None:
+            return
+        if self._document_wait:
+            try:
+                if self._read_settings() is not self._document_settings:
+                    self._document_wait.clear()
+                    self._document_failures.clear()
+            except SETTINGS_UNAVAILABLE:
+                pass
+        now = self._clock()
+        waiting = [carnet for carnet, until in self._document_wait.items() if until > now]
+        with psycopg.connect(self._dsn, autocommit=True) as conn:
+            reading = [row[0] for row in conn.execute(
+                """SELECT id::text FROM cards.carnets WHERE state = 'reading' AND NOT (id = ANY(%s::uuid[]))
+                    ORDER BY created_at, id LIMIT 100""", [waiting]).fetchall()]
+            for carnet_id in taking_turns(reading, self._document_last):
+                lock = DOCUMENT_LOCK + carnet_id
+                if not conn.execute(TRY_LOCK, [lock]).fetchone()[0]:
+                    continue
+                settings, usage = None, {}
+                try:
+                    settings = self._document_settings = self._read_settings()
+                    with model_http(settings, self._model_transport) as http:
+                        result = read_document_window(self._dsn, carnet_id, writer_model(http, settings, cache_rules=True),
+                                                      settings.granularity, usage, self._document_replies)
+                # No settings, the backend or the database down: this carnet waits too.
+                except Exception as err:  # noqa: BLE001
+                    result = {"error": type(err).__name__}
+                    self._document_error(carnet_id, result["error"])
+                finally:
+                    conn.execute(UNLOCK, [lock])
+                if result is None:
+                    continue
+                self._document_last = carnet_id
+                if result.get("error") == MODEL_UNAVAILABLE and settings is not None:
+                    self._pause(settings)
+                if "error" in result:
+                    failures, paid = self._document_failures.get(carnet_id, (0, 0))
+                    # A call that got no answer has no usage, and cost nothing.
+                    paid += bool(usage)
+                    self._document_failures[carnet_id] = (failures + 1, paid)
+                    wait = min(DOCUMENT_WAIT_MAX_S, EVERY_S * 2 ** min(failures, 10))
+                    # Only a reply already paid for and not yet saved is still worth trying.
+                    if paid >= DOCUMENT_PAID_FAILURES and carnet_id not in self._document_replies:
+                        wait = float("inf")
+                        self._document_error(carnet_id, f"{STOPPED} {paid} failed reads: {result['error']}")
+                    self._document_wait[carnet_id] = self._clock() + wait
+                    log.warning("document window failed carnet=%s retry_seconds=%s: %s", carnet_id, wait, result["error"][:80])
+                else:
+                    self._document_wait.pop(carnet_id, None)
+                    self._document_failures.pop(carnet_id, None)
+                    log.info("document window read carnet=%s cards=%d refused=%d done=%s",
+                             carnet_id, result["cards"], len(result["refused"]), result["done"])
+                return
+
+    def _document_error(self, carnet_id, error):
+        try:
+            record_error(self._dsn, carnet_id, error)
+        except psycopg.Error as err:
+            log.warning("document error not recorded carnet=%s: %s", carnet_id, type(err).__name__)
 
     def _lifecycle(self):
         """Closes the live cards nobody has acted on for the admin's days as no response

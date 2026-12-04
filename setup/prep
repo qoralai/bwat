@@ -140,6 +140,8 @@ ZOOM_S2S_CLIENT_SECRET=
 OPENROUTER_API_KEY=
 # Jev (TypeSafe, via OpenRouter) tells the card writer when to write, for cards within seconds; it uses the key above. on (recommended) or off:
 BWAT_JEV=on
+# A daily anonymous usage count to Qoral: a random install id, the version, the tier and rough member and meeting counts; no names, emails, meetings or transcripts. on (recommended) or off:
+BWAT_USAGE_COUNT=on
 EOF
   if [ -n "${BWAT_ONBOARD_PAGE:-}" ]; then echo "Answers file created."; else echo "wrote $PWD/$file"; fi
 fi

@@ -3,8 +3,7 @@ import { ENDED, lockMeeting } from './claims.ts';
 import { withTransaction } from './db/pool.ts';
 import { MEETING_HAS_OPEN_CLAIM } from './meetings.ts';
 import { repeat } from './repeat.ts';
-import { settingDef, validateSection } from './settings/catalogue.ts';
-import { readStoredSetting } from './settings/store.ts';
+import { storedOrDefault } from './settings/store.ts';
 
 /** The settings catalogue keys that hold the retention days and the keep-forever choice. */
 const RETENTION_KEY = 'transcript_retention_days';
@@ -21,12 +20,6 @@ interface RetentionSettings {
   transcriptRetentionDays(): Promise<number>;
   /** True: the job keeps meeting content (transcripts, inbox briefs, hand-off keys) and still clears passcodes and Zoom's records (QOR-4600, D168). */
   keepForever(): Promise<boolean>;
-}
-
-/** A stored retention value, when the catalogue would accept it; else the catalogue's default (unset, reset or refused). */
-async function storedOrDefault(pool: pg.Pool, key: string): Promise<unknown> {
-  const stored = await readStoredSetting(pool, key);
-  return stored != null && validateSection('retention', { [key]: stored }).length === 0 ? stored : settingDef(key)!.codeDefault;
 }
 
 /**

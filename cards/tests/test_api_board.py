@@ -206,7 +206,7 @@ def test_a_meetings_order_is_saved_against_the_version_drawn(board):
     assert stale.status_code == 409
     assert (stale.json()["stale"], stale.json()["order"], stale.json()["version"]) == (True, [board["card"]], 1)
     listed = board["client"].get("/v1/orders", **as_person()).json()
-    assert listed == {"meetings": {board["meeting"]: {"order": [board["card"]], "version": 1}}, "mine": None}
+    assert listed["meetings"] == {board["meeting"]: {"order": [board["card"]], "version": 1}} and listed["mine"] is None
 
 
 def test_a_personal_order_is_the_members_own(board):

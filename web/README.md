@@ -27,7 +27,16 @@ This week and All meetings) lists every meeting's open to-dos with no time windo
 page of the card service's `GET /v1/cards?status=open` (`/open-todos` in `bwat-api.js`).
 Mine reads `owner=me`, the viewer's own cards by member, never a name the room said;
 Everything and Unassigned read everyone's. A closed, archived, merged or answered card is
-never in it. The meeting views are unchanged.
+never in it. The meeting views are unchanged. A document's live cards are in it, under their
+document; its drafts, while bwat still reads it, are not.
+
+**Documents.** An imported document is a source on the board as a meeting is (`GET /v1/documents`,
+in `board_feed.json`): listed under Imports in the filters column, newest first, its cards read from
+`GET /v1/documents/{id}/cards` into that week's file, and acted on with every card action a
+meeting's card has. Its quotes sit under the heading path of the passage they came from, and
+name the document and its passages; it has its own drag order (`carnet_id` in `/v1/orders`) and
+no transcript menu. The column's All / Meetings / Imports switch (`?kind=`) shows only the meetings'
+cards or only the imports', and is there once something is imported. A failed read of the documents keeps the meetings' board.
 
 ## The admin panel (D173)
 

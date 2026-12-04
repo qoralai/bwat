@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { SETTINGS } from './catalogue.ts';
+import { SETTINGS, settingDef, validateSection } from './catalogue.ts';
 
 type Db = pg.Pool | pg.ClientBase;
 
@@ -133,4 +133,14 @@ export async function writeSetting(client: pg.ClientBase, personId: string | nul
     [key, JSON.stringify(value), personId],
   );
   return rows[0]!.revision;
+}
+
+/**
+ * The value in force for one key: the stored value when its section's checks would accept it;
+ * else the catalogue default (unset, reset or refused). Background jobs read their switches here.
+ */
+export async function storedOrDefault(db: Db, key: string): Promise<unknown> {
+  const def = settingDef(key)!;
+  const stored = await readStoredSetting(db, key);
+  return stored != null && validateSection(def.section, { [key]: stored }).length === 0 ? stored : def.codeDefault;
 }
